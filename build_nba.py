@@ -40,23 +40,23 @@ HEADERS = {
 }
 
 
-def get(path, params, tries=4):
-    # Fail-fast against intermittent ScrapeOps/NBA.com throttling: short per-request timeout (35s) + few retries
-    # (4) with tight backoff, so a flaky endpoint caps at ~2.5 min instead of ~6.5 min. The workflow also has a
-    # 45-min job timeout, so a wedged runner self-kills instead of riding GitHub's 6h cap and burning credits.
+def get(path, params, tries=7):
+    # Resilient against intermittent ScrapeOps/NBA.com throttling: a shorter per-request timeout so a HUNG proxy
+    # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
+    # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
     proxy_payload = {"api_key": SCRAPEOPS_KEY, "url": target, "residential": "true", "keep_headers": "true"}
     proxy_url = PROXY + "?" + urlencode(proxy_payload)
     last = None
     for i in range(tries):
         try:
-            r = requests.get(proxy_url, headers=HEADERS, timeout=35)
+            r = requests.get(proxy_url, headers=HEADERS, timeout=55)
             r.raise_for_status()
             return r.json()
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for {path}: {e}")
-            time.sleep(min(2 + i * 2, 8))
+            time.sleep(min(2 + i * 2, 12))
     raise last
 
 
@@ -152,7 +152,7 @@ def pbnorm(s):
     return s
 
 
-def get_url(full_url, tries=4, residential=True):
+def get_url(full_url, tries=7, residential=True):
     payload = {"api_key": SCRAPEOPS_KEY, "url": full_url}
     if residential:
         payload["residential"] = "true"
@@ -160,7 +160,7 @@ def get_url(full_url, tries=4, residential=True):
     last = None
     for i in range(tries):
         try:
-            r = requests.get(proxy_url, timeout=35)
+            r = requests.get(proxy_url, timeout=55)
             r.raise_for_status()
             return r.json()
         except Exception as e:
@@ -674,10 +674,9 @@ def main():
     except Exception as e:
         errors["gameLogs"] = str(e)
 
-    # ---- Per-game REBOUND CHANCES + POTENTIAL ASSISTS for tonight's slate (boxscoreplayertrackv3) ----
-    # The playergamelogs rows carry no rebound-chance or potential-assist tracking, so the Last-10
-    # rebounds/assists charts can only show a season/recent average. Here we pull per-game chances AND
-    # potential assists (v3 returns both in one call) for the
+    # ---- Per-game REBOUND CHANCES for tonight's slate (boxscoreplayertrackv2) ----
+    # The playergamelogs rows carry no rebound-chance tracking, so the Last-10 rebounds
+    # chart can only show a season/recent average. Here we pull per-game chances for the
     # teams playing on the slate (so each game-log bar can show that game's actual chances).
     # Scoped to slate-team players' recent games + de-duped by GAME_ID to keep the call
     # count bounded; a non-slate player who shared one of those games gets filled too.
@@ -701,29 +700,21 @@ def main():
                     _rc_seen.add(gid)
                     _rc_gids.append(gid)
         _rc_gids = _rc_gids[:_RC_CAP]
-        # gid -> { pid -> {rebCh,orebCh,drebCh,potAst} }
+        # gid -> { pid -> {rebCh,orebCh,drebCh} }
         _rc_by_game = {}
-        _rc_deadline = time.time() + int(os.environ.get("NBA_REBCH_BUDGET", "1400"))
         for gid in _rc_gids:
-            if time.time() > _rc_deadline:
-                errors.setdefault("rebChBudget", "stopped at %d/%d games (recent-first)" % (len(_rc_by_game), len(_rc_gids)))
-                break
             try:
-                _bx = get("/boxscoreplayertrackv3", {"GameID": gid})
+                _bx = get("/boxscoreplayertrackv2", {"GameID": gid})
                 _m = {}
-                _bs = (_bx or {}).get("boxScorePlayerTrack") or {}
-                for _side in ("homeTeam", "awayTeam"):
-                    for _pl in ((_bs.get(_side) or {}).get("players") or []):
-                        _pid = _pl.get("personId")
-                        if _pid is None:
-                            continue
-                        _st = _pl.get("statistics") or {}
-                        _m[_pid] = {
-                            "rebCh": num(_st.get("reboundChancesTotal")),
-                            "orebCh": num(_st.get("reboundChancesOffensive")),
-                            "drebCh": num(_st.get("reboundChancesDefensive")),
-                            "potAst": num(_st.get("potentialAssists")),
-                        }
+                for pr in rows(_bx, "PlayerStats"):
+                    _pid = pr.get("PLAYER_ID")
+                    if _pid is None:
+                        continue
+                    _m[_pid] = {
+                        "rebCh": num(pr.get("RBC")),
+                        "orebCh": num(pr.get("ORBC")),
+                        "drebCh": num(pr.get("DRBC")),
+                    }
                 if _m:
                     _rc_by_game[gid] = _m
             except Exception as _rce:
@@ -738,80 +729,14 @@ def main():
                 if not gm:
                     continue
                 rc = gm.get(pid)
-                if rc:
-                    if rc.get("rebCh") is not None:
-                        lg["rebCh"] = rc["rebCh"]
-                        lg["orebCh"] = rc["orebCh"]
-                        lg["drebCh"] = rc["drebCh"]
-                    if rc.get("potAst") is not None:
-                        lg["potAst"] = rc["potAst"]
-                    if rc.get("rebCh") is not None or rc.get("potAst") is not None:
-                        _rc_merged += 1
+                if rc and rc.get("rebCh") is not None:
+                    lg["rebCh"] = rc["rebCh"]
+                    lg["orebCh"] = rc["orebCh"]
+                    lg["drebCh"] = rc["drebCh"]
+                    _rc_merged += 1
         errors.setdefault("_rebChInfo", "games=%d merged=%d" % (len(_rc_by_game), _rc_merged))
     except Exception as _rce0:
         errors.setdefault("rebCh", str(_rce0))
-
-    # ---- Per-game POTENTIAL ASSISTS via date-scoped leaguedashptstats (Passing) ----
-    # boxscoreplayertrackv3 carries rebound chances but NOT potential assists. The passing
-    # tracking dashboard does (POTENTIAL_AST). Scoped to a single date (DateFrom=DateTo) it
-    # returns every player's single-game potential assists for that slate in ONE call, matched
-    # to each log entry by player id + date. Missing (no tracking that game) stays BLANK (None),
-    # never 0. One call per date -> far cheaper than per-game box scores.
-    try:
-        def _logdate_iso(_d):
-            s = str(_d or "")[:10]
-            return s if (len(s) == 10 and s[4] == "-" and s[7] == "-") else None
-        def _iso_to_mdy(_iso):
-            y, m, dd = _iso.split("-")
-            return "%s/%s/%s" % (m, dd, y)
-        _pa_dates = {}
-        for pid, p in players.items():
-            if p.get("teamId") not in _slate_team_ids:
-                continue
-            for lg in (p.get("log") or [])[:_RC_RECENT]:
-                _iso = _logdate_iso(lg.get("d"))
-                if _iso:
-                    _pa_dates[_iso] = True
-        _pa_by_date = {}  # iso -> {pid: potAst}
-        _pa_deadline = time.time() + int(os.environ.get("NBA_POTAST_BUDGET", "900"))
-        for _iso in sorted(_pa_dates):
-            if time.time() > _pa_deadline:
-                errors.setdefault("potAstBudget", "stopped at %d/%d dates" % (len(_pa_by_date), len(_pa_dates)))
-                break
-            try:
-                _pp = ptparams("Passing")
-                _pp["PerMode"] = "Totals"
-                _mdy = _iso_to_mdy(_iso)
-                _pp["DateFrom"] = _mdy
-                _pp["DateTo"] = _mdy
-                _pj = get("/leaguedashptstats", _pp)
-                _m = {}
-                for r in rows(_pj):
-                    _pid = r.get("PLAYER_ID")
-                    if _pid is None:
-                        continue
-                    _m[_pid] = num(r.get("POTENTIAL_AST"))
-                if _m:
-                    _pa_by_date[_iso] = _m
-            except Exception as _pae:
-                errors.setdefault("potAstDate", str(_pae))
-            time.sleep(0.8)
-        _pa_merged = 0
-        for pid, p in players.items():
-            for lg in (p.get("log") or []):
-                _iso = _logdate_iso(lg.get("d"))
-                if not _iso:
-                    continue
-                _dm = _pa_by_date.get(_iso)
-                if not _dm:
-                    continue
-                _v = _dm.get(pid)
-                if _v is not None:
-                    lg["potAst"] = _v
-                    _pa_merged += 1
-        errors.setdefault("_potAstInfo", "dates=%d merged=%d" % (len(_pa_by_date), _pa_merged))
-    except Exception as _pae0:
-        errors.setdefault("potAst", str(_pae0))
 
     id2abbr = {}
     for p in players.values():
