@@ -5,7 +5,7 @@ on:
   schedule:
     # GitHub cron is best-effort and drops on-the-hour (:00) jobs under load, so run
     # more often and at an odd minute for far better odds one fires on time.
-    - cron: "17 11,13,15,17,19,21,23 * * *"
+    - cron: "17 13 * * *"   # 1x/day — trimmed from 7x (WNBA off-season; manually dispatch when the season returns)
 
 permissions:
   contents: write
@@ -25,6 +25,7 @@ jobs:
 
       - name: Build wnba_stats.json
         env:
+          SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
           SCRAPEOPS_API_KEY: ${{ secrets.SCRAPEOPS_API_KEY }}
         run: python build_wnba.py
 
