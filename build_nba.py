@@ -23,30 +23,8 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-# [Josh] Proxy provider switch: moved off ScrapeOps (subscription cancelled) to ScraperAPI.
-# Set the SCRAPERAPI_KEY secret in this repo. Falls back to SCRAPEOPS_API_KEY only if SCRAPERAPI_KEY is unset.
-SCRAPERAPI_KEY = os.environ.get("SCRAPERAPI_KEY", "")
 SCRAPEOPS_KEY = os.environ.get("SCRAPEOPS_API_KEY", "")
-SCRAPER_PROVIDER = (os.environ.get("SCRAPER_PROVIDER") or ("scraperapi" if SCRAPERAPI_KEY else "scrapeops")).lower()
-SCRAPER_KEY = SCRAPERAPI_KEY if SCRAPER_PROVIDER == "scraperapi" else SCRAPEOPS_KEY
 PROXY = "https://proxy.scrapeops.io/v1/"
-SCRAPERAPI_PROXY = "https://api.scraperapi.com/"
-
-
-def _proxy_url(target, residential=True):
-    # Build the proxy-request URL for the active provider. ScraperAPI uses premium=true for
-    # residential IPs (stats.nba.com / stats.wnba.com block plain datacenter) and keep_headers=true
-    # to forward the custom stats headers we send on the request.
-    if SCRAPER_PROVIDER == "scraperapi":
-        p = {"api_key": SCRAPERAPI_KEY, "url": target, "keep_headers": "true"}
-        if residential:
-            p["premium"] = "true"
-            p["country_code"] = "us"
-        return SCRAPERAPI_PROXY + "?" + urlencode(p)
-    p = {"api_key": SCRAPEOPS_KEY, "url": target, "keep_headers": "true"}
-    if residential:
-        p["residential"] = "true"
-    return PROXY + "?" + urlencode(p)
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -67,7 +45,8 @@ def get(path, params, tries=7):
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_url = _proxy_url(target, residential=True)
+    proxy_payload = {"api_key": SCRAPEOPS_KEY, "url": target, "residential": "true", "keep_headers": "true"}
+    proxy_url = PROXY + "?" + urlencode(proxy_payload)
     last = None
     for i in range(tries):
         try:
@@ -174,7 +153,10 @@ def pbnorm(s):
 
 
 def get_url(full_url, tries=7, residential=True):
-    proxy_url = _proxy_url(full_url, residential=residential)
+    payload = {"api_key": SCRAPEOPS_KEY, "url": full_url}
+    if residential:
+        payload["residential"] = "true"
+    proxy_url = PROXY + "?" + urlencode(payload)
     last = None
     for i in range(tries):
         try:
@@ -270,10 +252,8 @@ def num(v):
 
 
 def main():
-    if not SCRAPER_KEY:
-        print("WARNING: no scraper key set (SCRAPERAPI_KEY / SCRAPEOPS_API_KEY) -- requests will likely fail.")
-    else:
-        print("scraper provider: " + SCRAPER_PROVIDER)
+    if not SCRAPEOPS_KEY:
+        print("WARNING: SCRAPEOPS_API_KEY not set -- requests will likely fail (403).")
 
     errors = {}
     game_date = os.environ.get("NBA_DATE", et_date())
