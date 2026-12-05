@@ -27,6 +27,9 @@ SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_
 PROXY = "https://api.scraperapi.com/"
 TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "75"))  # ScraperAPI premium can take up to ~70s on stats.nba.com; 55s was timing out every call
 SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
+SCRAPER_TIER = os.environ.get("NBA_SCRAPER_TIER", "ultra_premium")  # ultra_premium = hardest anti-bot tier (stats.nba.com); set NBA_SCRAPER_TIER=premium to save credits
+if SCRAPER_TIER not in ("ultra_premium", "premium"):
+    SCRAPER_TIER = "ultra_premium"
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -38,7 +41,6 @@ HEADERS = {
     "Origin": "https://www.nba.com",
     "x-nba-stats-origin": "stats",
     "x-nba-stats-token": "true",
-    "Connection": "keep-alive",
 }
 
 
@@ -47,7 +49,7 @@ def get(path, params, tries=4):
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "premium": "true", "country_code": "us", "keep_headers": "true"}
+    proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", SCRAPER_TIER: "true"}
     proxy_url = PROXY + "?" + urlencode(proxy_payload)
     last = None
     for i in range(tries):
@@ -161,7 +163,7 @@ def pbnorm(s):
 def get_url(full_url, tries=4, residential=True):
     payload = {"api_key": SCRAPER_KEY, "url": full_url}
     if residential:
-        payload["premium"] = "true"
+        payload[SCRAPER_TIER] = "true"
         payload["country_code"] = "us"
     proxy_url = PROXY + "?" + urlencode(payload)
     last = None
@@ -699,7 +701,7 @@ def main():
                 if _tid is not None:
                     _slate_team_ids.add(_tid)
         _RC_RECENT = int(os.environ.get("NBA_REBCH_GAMES", "10"))
-        _RC_CAP = int(os.environ.get("NBA_REBCH_CAP", "220"))
+        _RC_CAP = int(os.environ.get("NBA_REBCH_CAP", "80"))
         _rc_gids = []
         _rc_seen = set()
         for pid, p in players.items():
