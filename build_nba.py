@@ -23,8 +23,8 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_KEY", "")
-PROXY = "https://api.scraperapi.com/"
+SCRAPEOPS_KEY = os.environ.get("SCRAPEOPS_API_KEY", "")
+PROXY = "https://proxy.scrapeops.io/v1/"
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -45,18 +45,14 @@ def get(path, params, tries=7):
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "premium": "true", "country_code": "us", "keep_headers": "true"}
+    proxy_payload = {"api_key": SCRAPEOPS_KEY, "url": target, "residential": "true", "keep_headers": "true"}
     proxy_url = PROXY + "?" + urlencode(proxy_payload)
     last = None
     for i in range(tries):
         try:
             r = requests.get(proxy_url, headers=HEADERS, timeout=55)
-            if r.status_code in (401, 403):
-                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
-        except SystemExit:
-            raise
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for {path}: {e}")
@@ -157,21 +153,16 @@ def pbnorm(s):
 
 
 def get_url(full_url, tries=7, residential=True):
-    payload = {"api_key": SCRAPER_KEY, "url": full_url}
+    payload = {"api_key": SCRAPEOPS_KEY, "url": full_url}
     if residential:
-        payload["premium"] = "true"
-        payload["country_code"] = "us"
+        payload["residential"] = "true"
     proxy_url = PROXY + "?" + urlencode(payload)
     last = None
     for i in range(tries):
         try:
             r = requests.get(proxy_url, timeout=55)
-            if r.status_code in (401, 403):
-                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
-        except SystemExit:
-            raise
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for proxied url: {e}")
@@ -261,8 +252,8 @@ def num(v):
 
 
 def main():
-    if not SCRAPER_KEY:
-        print("WARNING: SCRAPERAPI_KEY not set -- requests will likely fail (401).")
+    if not SCRAPEOPS_KEY:
+        print("WARNING: SCRAPEOPS_API_KEY not set -- requests will likely fail (403).")
 
     errors = {}
     game_date = os.environ.get("NBA_DATE", et_date())
@@ -1337,36 +1328,11 @@ def main():
         except Exception as _e:
             errors["oppShot_" + _pfx] = str(_e)
 
-    # NBA ARCHETYPE CLASSIFICATION — shares-only decision tree (see nba_archetype.py
-    # for the full design doc). Writes player["archetype"] (+ "archModifiers" when a
-    # Transition tag applies) onto every player. Anti-flip persistence state round-trips
-    # through this same JSON file's "archetypeState" key: the prior run's committed
-    # nba_stats.json is still on disk (pre-overwrite) when this script starts, since the
-    # GitHub Action checks out the repo before running the build.
-    _arch_state = {}
-    try:
-        from nba_archetype import classify_all
-        _prior_state = {}
-        if os.path.exists(OUT):
-            try:
-                _prior_state = (json.load(open(OUT)) or {}).get("archetypeState") or {}
-            except Exception:
-                _prior_state = {}
-        _arch_results, _arch_state = classify_all(players, _prior_state)
-        for _pid, _r in _arch_results.items():
-            if _pid in players:
-                players[_pid]["archetype"] = _r["archetype"]
-                if _r["modifiers"]:
-                    players[_pid]["archModifiers"] = _r["modifiers"]
-    except Exception as _e:
-        errors["archetype"] = str(_e)
-
     out = {
         "updated": datetime.datetime.utcnow().isoformat() + "Z",
         "season": SEASON, "gameDate": game_date,
         "counts": {"games": len(games), "players": len(players), "teams": len(teams), "injListed": len(inj_map), "injMatched": inj_matched, "posMatched": sum(1 for p in players.values() if p.get("pos")), "dvpTeams": sum(1 for t in teams.values() if t.get("dvp"))},
         "games": games, "teams": teams, "players": players,
-        "archetypeState": _arch_state,
     }
     if adv_debug:
         out["advDebug"] = adv_debug
