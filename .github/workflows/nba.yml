@@ -1,5 +1,6 @@
 name: Build nba_stats
 
+
 on:
   workflow_dispatch:
     inputs:
@@ -13,33 +14,39 @@ on:
         default: ""
   schedule:
     # odd minute, several times a day (GitHub cron drops :00 jobs under load)
-    - cron: "23 12,16 * * *"   # 2x/day (7:23am & 11:23am ET) — trimmed from 3x to conserve ScraperAPI credits
+    - cron: "23 12,16 * * *"→ Runs at 12:23 and 16:23   # 2x/day (7:23am & 11:23am ET) — trimmed from 3x to conserve ScraperAPI credits
+
 
 permissions:
   contents: write
 
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
+
       - name: Install dependencies
         run: pip install requests
+
 
       - name: Build nba_stats.json
         env:
           SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
           SCRAPEOPS_API_KEY: ${{ secrets.SCRAPEOPS_API_KEY }}
-          NBA_SCRAPER_TIER: premium
+          NBA_SCRAPER_TIER: ultra_premium
           NBA_SEASON: ${{ github.event.inputs.season }}
           NBA_SEASON_TYPE: ${{ github.event.inputs.season_type }}
         run: python build_nba.py
+
 
       - name: Commit if changed
         run: |
@@ -58,3 +65,4 @@ jobs:
           done
           echo "push failed after 6 attempts" >&2
           exit 1
+
