@@ -1097,14 +1097,30 @@ def main():
                 teams[tid].setdefault("synDef", {})[pt] = {
                     "pts": num(r.get("PTS")), "poss": num(r.get("POSS")), "ppp": num(r.get("PPP"))}
     _syn_n = 0
+    # CIRCUIT BREAKER: stats.nba.com's /synergyplaytypes intermittently 500s on EVERY attempt
+    # (even ultra_premium). The old path (tries=4 x ~70s-per-attempt x ~33 playtype calls)
+    # burned ~2.5h and capped the job before nba_stats.json was ever written. Fail fast
+    # (tries=1) and, after a couple of failures, skip the remaining synergy calls so an
+    # endpoint outage can't starve the rest of the build. Synergy is non-fatal here already;
+    # when it's down the play-type engine reads neutral but the zone/DvP/game-log core still
+    # ships fresh instead of the whole build timing out with stale data.
+    _syn_cb = {"fails": 0, "cap": 2}
+    def _syn_get(*gargs):
+        if _syn_cb["fails"] >= _syn_cb["cap"]:
+            raise RuntimeError("synergy circuit open (endpoint down); skipping")
+        try:
+            return get("/synergyplaytypes", syn_params(*gargs), tries=1)
+        except Exception:
+            _syn_cb["fails"] += 1
+            raise
     for _pt in SYN_TYPES:
         try:
-            _syn_n += ingest_syn_off(_pt, get("/synergyplaytypes", syn_params(_pt, "offensive", "P")))
+            _syn_n += ingest_syn_off(_pt, _syn_get(_pt, "offensive", "P"))
         except Exception as _e:
             errors["synOff_" + _pt] = str(_e)
     for _pt in SYN_TYPES:
         try:
-            ingest_syn_def(_pt, get("/synergyplaytypes", syn_params(_pt, "defensive", "T")))
+            ingest_syn_def(_pt, _syn_get(_pt, "defensive", "T"))
         except Exception as _e:
             errors["synDef_" + _pt] = str(_e)
     adv_debug["synOffRows"] = _syn_n
@@ -1127,7 +1143,7 @@ def main():
     if PREV_SEASON:
         for _pt in SYN_TYPES:
             try:
-                ingest_syn_prev(_pt, get("/synergyplaytypes", syn_params(_pt, "offensive", "P", PREV_SEASON)))
+                ingest_syn_prev(_pt, _syn_get(_pt, "offensive", "P", PREV_SEASON))
             except Exception as _e:
                 errors["synPrev_" + _pt] = str(_e)
         _prev_n = sum(len(x) for x in syn_prev.values())
