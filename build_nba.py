@@ -25,6 +25,8 @@ BASE   = "https://stats.nba.com/stats"
 
 SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_KEY", "")
 PROXY = "https://api.scraperapi.com/"
+TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "75"))  # ScraperAPI premium can take up to ~70s on stats.nba.com; 55s was timing out every call
+SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -40,7 +42,7 @@ HEADERS = {
 }
 
 
-def get(path, params, tries=7):
+def get(path, params, tries=4):
     # Resilient against intermittent ScrapeOps/NBA.com throttling: a shorter per-request timeout so a HUNG proxy
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
@@ -50,7 +52,7 @@ def get(path, params, tries=7):
     last = None
     for i in range(tries):
         try:
-            r = requests.get(proxy_url, headers=HEADERS, timeout=55)
+            r = requests.get(proxy_url, headers=HEADERS, timeout=TIMEOUT)
             if r.status_code in (401, 403):
                 raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
@@ -156,7 +158,7 @@ def pbnorm(s):
     return s
 
 
-def get_url(full_url, tries=7, residential=True):
+def get_url(full_url, tries=4, residential=True):
     payload = {"api_key": SCRAPER_KEY, "url": full_url}
     if residential:
         payload["premium"] = "true"
@@ -165,7 +167,7 @@ def get_url(full_url, tries=7, residential=True):
     last = None
     for i in range(tries):
         try:
-            r = requests.get(proxy_url, timeout=55)
+            r = requests.get(proxy_url, timeout=TIMEOUT)
             if r.status_code in (401, 403):
                 raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
@@ -711,23 +713,34 @@ def main():
         _rc_gids = _rc_gids[:_RC_CAP]
         # gid -> { pid -> {rebCh,orebCh,drebCh} }
         _rc_by_game = {}
-        for gid in _rc_gids:
-            try:
-                _bx = get("/boxscoreplayertrackv2", {"GameID": gid})
-                _m = {}
-                for pr in rows(_bx, "PlayerStats"):
-                    _pid = pr.get("PLAYER_ID")
-                    if _pid is None:
-                        continue
-                    _m[_pid] = {
-                        "rebCh": num(pr.get("RBC")),
-                        "orebCh": num(pr.get("ORBC")),
-                        "drebCh": num(pr.get("DRBC")),
-                    }
-                if _m:
-                    _rc_by_game[gid] = _m
-            except Exception as _rce:
-                errors.setdefault("rebChGame", str(_rce))
+        def _fetch_rc(gid):
+            _bx = get("/boxscoreplayertrackv2", {"GameID": gid})
+            _m = {}
+            for pr in rows(_bx, "PlayerStats"):
+                _pid = pr.get("PLAYER_ID")
+                if _pid is None:
+                    continue
+                _m[_pid] = {
+                    "rebCh": num(pr.get("RBC")),
+                    "orebCh": num(pr.get("ORBC")),
+                    "drebCh": num(pr.get("DRBC")),
+                }
+            return gid, _m
+        # Parallelize the per-game boxscore pulls (independent calls) so the slate's rebound-chance
+        # fetch is bounded by pool latency, not sum of ~N sequential ScraperAPI round-trips.
+        try:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            with ThreadPoolExecutor(max_workers=max(1, SCRAPE_WORKERS)) as _ex:
+                _futs = [_ex.submit(_fetch_rc, gid) for gid in _rc_gids]
+                for _ft in as_completed(_futs):
+                    try:
+                        _gid, _m = _ft.result()
+                        if _m:
+                            _rc_by_game[_gid] = _m
+                    except Exception as _rce:
+                        errors.setdefault("rebChGame", str(_rce))
+        except Exception as _rce:
+            errors.setdefault("rebChPool", str(_rce))
         _rc_merged = 0
         for pid, p in players.items():
             for lg in (p.get("log") or []):
