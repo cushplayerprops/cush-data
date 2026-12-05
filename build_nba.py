@@ -23,8 +23,8 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-SCRAPEOPS_KEY = os.environ.get("SCRAPEOPS_API_KEY", "")
-PROXY = "https://proxy.scrapeops.io/v1/"
+SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_KEY", "")
+PROXY = "https://api.scraperapi.com/"
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -45,14 +45,18 @@ def get(path, params, tries=7):
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_payload = {"api_key": SCRAPEOPS_KEY, "url": target, "residential": "true", "keep_headers": "true"}
+    proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "premium": "true", "country_code": "us", "keep_headers": "true"}
     proxy_url = PROXY + "?" + urlencode(proxy_payload)
     last = None
     for i in range(tries):
         try:
             r = requests.get(proxy_url, headers=HEADERS, timeout=55)
+            if r.status_code in (401, 403):
+                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
+        except SystemExit:
+            raise
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for {path}: {e}")
@@ -153,16 +157,21 @@ def pbnorm(s):
 
 
 def get_url(full_url, tries=7, residential=True):
-    payload = {"api_key": SCRAPEOPS_KEY, "url": full_url}
+    payload = {"api_key": SCRAPER_KEY, "url": full_url}
     if residential:
-        payload["residential"] = "true"
+        payload["premium"] = "true"
+        payload["country_code"] = "us"
     proxy_url = PROXY + "?" + urlencode(payload)
     last = None
     for i in range(tries):
         try:
             r = requests.get(proxy_url, timeout=55)
+            if r.status_code in (401, 403):
+                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
+        except SystemExit:
+            raise
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for proxied url: {e}")
@@ -252,8 +261,8 @@ def num(v):
 
 
 def main():
-    if not SCRAPEOPS_KEY:
-        print("WARNING: SCRAPEOPS_API_KEY not set -- requests will likely fail (403).")
+    if not SCRAPER_KEY:
+        print("WARNING: SCRAPERAPI_KEY not set -- requests will likely fail (401).")
 
     errors = {}
     game_date = os.environ.get("NBA_DATE", et_date())
