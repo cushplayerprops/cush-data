@@ -1328,11 +1328,36 @@ def main():
         except Exception as _e:
             errors["oppShot_" + _pfx] = str(_e)
 
+    # NBA ARCHETYPE CLASSIFICATION — shares-only decision tree (see nba_archetype.py
+    # for the full design doc). Writes player["archetype"] (+ "archModifiers" when a
+    # Transition tag applies) onto every player. Anti-flip persistence state round-trips
+    # through this same JSON file's "archetypeState" key: the prior run's committed
+    # nba_stats.json is still on disk (pre-overwrite) when this script starts, since the
+    # GitHub Action checks out the repo before running the build.
+    _arch_state = {}
+    try:
+        from nba_archetype import classify_all
+        _prior_state = {}
+        if os.path.exists(OUT):
+            try:
+                _prior_state = (json.load(open(OUT)) or {}).get("archetypeState") or {}
+            except Exception:
+                _prior_state = {}
+        _arch_results, _arch_state = classify_all(players, _prior_state)
+        for _pid, _r in _arch_results.items():
+            if _pid in players:
+                players[_pid]["archetype"] = _r["archetype"]
+                if _r["modifiers"]:
+                    players[_pid]["archModifiers"] = _r["modifiers"]
+    except Exception as _e:
+        errors["archetype"] = str(_e)
+
     out = {
         "updated": datetime.datetime.utcnow().isoformat() + "Z",
         "season": SEASON, "gameDate": game_date,
         "counts": {"games": len(games), "players": len(players), "teams": len(teams), "injListed": len(inj_map), "injMatched": inj_matched, "posMatched": sum(1 for p in players.values() if p.get("pos")), "dvpTeams": sum(1 for t in teams.values() if t.get("dvp"))},
         "games": games, "teams": teams, "players": players,
+        "archetypeState": _arch_state,
     }
     if adv_debug:
         out["advDebug"] = adv_debug
