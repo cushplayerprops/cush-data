@@ -36,6 +36,7 @@ jobs:
         env:
           SCRAPERAPI_KEY: ${{ secrets.SCRAPERAPI_KEY }}
           SCRAPEOPS_API_KEY: ${{ secrets.SCRAPEOPS_API_KEY }}
+          NBA_SCRAPER_TIER: premium
           NBA_SEASON: ${{ github.event.inputs.season }}
           NBA_SEASON_TYPE: ${{ github.event.inputs.season_type }}
         run: python build_nba.py
