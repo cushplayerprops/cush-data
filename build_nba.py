@@ -30,6 +30,9 @@ SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
 SCRAPER_TIER = os.environ.get("NBA_SCRAPER_TIER", "ultra_premium")  # ultra_premium = hardest anti-bot tier (stats.nba.com); set NBA_SCRAPER_TIER=premium to save credits
 if SCRAPER_TIER not in ("ultra_premium", "premium"):
     SCRAPER_TIER = "ultra_premium"
+_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com throws rolling 500 outages on individual endpoints.
+# Once an endpoint (by path) has exhausted its retries once, skip all further calls to it this run so one
+# dead endpoint cannot burn the whole time budget and cap the job before nba_stats.json is written.
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -48,6 +51,8 @@ def get(path, params, tries=4):
     # Resilient against intermittent ScrapeOps/NBA.com throttling: a shorter per-request timeout so a HUNG proxy
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
+    if _EP_DOWN.get(path):
+        raise RuntimeError("circuit open for " + path + " (endpoint failed earlier this run); skipped")
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
     proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", SCRAPER_TIER: "true"}
     proxy_url = PROXY + "?" + urlencode(proxy_payload)
@@ -65,6 +70,7 @@ def get(path, params, tries=4):
             last = e
             print(f"  retry {i+1}/{tries} for {path}: {e}")
             time.sleep(min(2 + i * 2, 12))
+    _EP_DOWN[path] = True
     raise last
 
 
