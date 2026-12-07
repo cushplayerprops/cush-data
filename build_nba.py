@@ -796,6 +796,20 @@ def main():
             t["oppOreb"] = num(r.get("OPP_OREB"))
             t["oppAst"] = num(r.get("OPP_AST"))
             t["oppFg3m"] = num(r.get("OPP_FG3M"))
+            # team-level NBA-fantasy points ALLOWED per game (same scoring as the app's fs prop:
+            # pts + 1.2*reb + 1.5*ast + 3*stl + 3*blk - tov). Prefer the native OPP_NBA_FANTASY_PTS
+            # column; if it's absent, compute it from the opponent components the Opponent measure
+            # already returns (OPP_STL/OPP_BLK/OPP_TOV are all present here). This is the TRUE
+            # opponent fantasy-allowed, used by the app's team-level "F MU" column.
+            try:
+                _fp = r.get("OPP_NBA_FANTASY_PTS")
+                if _fp not in (None, ""):
+                    t["oppFantasy"] = num(_fp)
+                else:
+                    _c = {k: (num(r.get("OPP_" + k)) or 0) for k in ("PTS", "REB", "AST", "STL", "BLK", "TOV")}
+                    t["oppFantasy"] = round(_c["PTS"] + 1.2 * _c["REB"] + 1.5 * _c["AST"] + 3 * _c["STL"] + 3 * _c["BLK"] - _c["TOV"], 1)
+            except Exception:
+                t["oppFantasy"] = None
             # opponent assist rate = share of allowed FGs that were assisted.
             # low = this defense forces self-creation (good spot for a self-creator).
             _oa, _of = r.get("OPP_AST"), r.get("OPP_FGM")
@@ -1410,12 +1424,22 @@ def main():
     if errors:
         out["errors"] = errors
 
+    # [Josh] GUARD: if the run pulled almost no players, stats.nba.com / the scraper proxy blocked it.
+    # Do NOT overwrite the last-good feed with an empty one -- that takes the whole site down ("No NBA data").
+    # Leave OUT untouched and fail the job, so the Action goes red (and the next scheduled run / a manual
+    # re-run can fix it) while the site keeps serving the previous good feed. A normal slate has ~450-490
+    # players; 100 is a safe floor well above any real low-data day. Tune via the MIN_PLAYERS env var.
+    MIN_PLAYERS = int(os.environ.get("MIN_PLAYERS", "100"))
+    if len(players) < MIN_PLAYERS:
+        print("ABORT: only %d players fetched (need >= %d) -- keeping existing %s untouched. %s"
+              % (len(players), MIN_PLAYERS, OUT, ("ERRORS: " + json.dumps(errors)) if errors else ""))
+        raise SystemExit("insufficient player data (%d < %d) -- stats.nba.com likely blocked this run; existing feed kept"
+                         % (len(players), MIN_PLAYERS))
+
     with open(OUT, "w") as f:
         json.dump(out, f, separators=(",", ":"))
 
     print("WROTE", OUT, out["counts"], ("ERRORS: " + json.dumps(errors)) if errors else "")
-    if not players and not games:
-        raise SystemExit("no data fetched -- stats.nba.com likely blocked this runner")
 
 
 if __name__ == "__main__":
