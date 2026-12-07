@@ -30,9 +30,13 @@ SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
 SCRAPER_TIER = os.environ.get("NBA_SCRAPER_TIER", "ultra_premium")  # ultra_premium = hardest anti-bot tier (stats.nba.com); set NBA_SCRAPER_TIER=premium to save credits
 if SCRAPER_TIER not in ("ultra_premium", "premium"):
     SCRAPER_TIER = "ultra_premium"
-_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com throws rolling 500 outages on individual endpoints.
-# Once an endpoint (by path) has exhausted its retries once, skip all further calls to it this run so one
-# dead endpoint cannot burn the whole time budget and cap the job before nba_stats.json is written.
+_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com / the ScraperAPI pool throw rolling 500 outages.
+_EP_FAILS = {}
+# [Josh] Only open an endpoint's circuit after it has FULLY exhausted its retries this many SEPARATE times,
+# so a transient burst of proxy 500s (e.g. a ScraperAPI reduced-success-rate incident) no longer permanently
+# kills a whole endpoint/loop on the first stumble -- while a genuinely dead endpoint still gets skipped
+# before it can burn the time budget and cap the job. Tune via NBA_EP_MAX_FAILS.
+_EP_MAX_FAILS = int(os.environ.get("NBA_EP_MAX_FAILS", "2"))
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -47,17 +51,22 @@ HEADERS = {
 }
 
 
-def get(path, params, tries=4):
+def get(path, params, tries=8):
     # Resilient against intermittent ScrapeOps/NBA.com throttling: a shorter per-request timeout so a HUNG proxy
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
     if _EP_DOWN.get(path):
-        raise RuntimeError("circuit open for " + path + " (endpoint failed earlier this run); skipped")
+        raise RuntimeError("circuit open for " + path + " (failed " + str(_EP_MAX_FAILS) + "x this run); skipped")
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", SCRAPER_TIER: "true"}
-    proxy_url = PROXY + "?" + urlencode(proxy_payload)
+    _alt_tier = "premium" if SCRAPER_TIER == "ultra_premium" else "ultra_premium"
     last = None
     for i in range(tries):
+        # [Josh] alternate the ScraperAPI tier across retries: if one pool (ultra_premium / premium) is in a
+        # reduced-success-rate incident, the other may still punch through stats.nba.com. Each retry also gets a
+        # fresh proxy instance regardless, so flaky 500s get more shots before the endpoint is given up on.
+        tier = SCRAPER_TIER if (i % 2 == 0) else _alt_tier
+        proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", tier: "true"}
+        proxy_url = PROXY + "?" + urlencode(proxy_payload)
         try:
             r = requests.get(proxy_url, headers=HEADERS, timeout=TIMEOUT)
             if r.status_code in (401, 403):
@@ -68,9 +77,11 @@ def get(path, params, tries=4):
             raise
         except Exception as e:
             last = e
-            print(f"  retry {i+1}/{tries} for {path}: {e}")
+            print(f"  retry {i+1}/{tries} [{tier}] for {path}: {e}")
             time.sleep(min(2 + i * 2, 12))
-    _EP_DOWN[path] = True
+    _EP_FAILS[path] = _EP_FAILS.get(path, 0) + 1
+    if _EP_FAILS[path] >= _EP_MAX_FAILS:
+        _EP_DOWN[path] = True
     raise last
 
 
