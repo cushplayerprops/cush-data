@@ -23,8 +23,20 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-SCRAPEOPS_KEY = os.environ.get("SCRAPEOPS_API_KEY", "")
-PROXY = "https://proxy.scrapeops.io/v1/"
+SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_KEY", "")
+PROXY = "https://api.scraperapi.com/"
+TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "75"))  # ScraperAPI premium can take up to ~70s on stats.nba.com; 55s was timing out every call
+SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
+SCRAPER_TIER = os.environ.get("NBA_SCRAPER_TIER", "ultra_premium")  # ultra_premium = hardest anti-bot tier (stats.nba.com); set NBA_SCRAPER_TIER=premium to save credits
+if SCRAPER_TIER not in ("ultra_premium", "premium"):
+    SCRAPER_TIER = "ultra_premium"
+_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com / the ScraperAPI pool throw rolling 500 outages.
+_EP_FAILS = {}
+# [Josh] Only open an endpoint's circuit after it has FULLY exhausted its retries this many SEPARATE times,
+# so a transient burst of proxy 500s (e.g. a ScraperAPI reduced-success-rate incident) no longer permanently
+# kills a whole endpoint/loop on the first stumble -- while a genuinely dead endpoint still gets skipped
+# before it can burn the time budget and cap the job. Tune via NBA_EP_MAX_FAILS.
+_EP_MAX_FAILS = int(os.environ.get("NBA_EP_MAX_FAILS", "2"))
 ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
 
 HEADERS = {
@@ -36,27 +48,40 @@ HEADERS = {
     "Origin": "https://www.nba.com",
     "x-nba-stats-origin": "stats",
     "x-nba-stats-token": "true",
-    "Connection": "keep-alive",
 }
 
 
-def get(path, params, tries=7):
+def get(path, params, tries=8):
     # Resilient against intermittent ScrapeOps/NBA.com throttling: a shorter per-request timeout so a HUNG proxy
     # instance fails fast (instead of burning 130s), but MORE retries with capped backoff so the crawl keeps
     # grabbing fresh proxy instances until one gets through — this is why daytime builds were hanging ~57 min.
+    if _EP_DOWN.get(path):
+        raise RuntimeError("circuit open for " + path + " (failed " + str(_EP_MAX_FAILS) + "x this run); skipped")
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    proxy_payload = {"api_key": SCRAPEOPS_KEY, "url": target, "residential": "true", "keep_headers": "true"}
-    proxy_url = PROXY + "?" + urlencode(proxy_payload)
+    _alt_tier = "premium" if SCRAPER_TIER == "ultra_premium" else "ultra_premium"
     last = None
     for i in range(tries):
+        # [Josh] alternate the ScraperAPI tier across retries: if one pool (ultra_premium / premium) is in a
+        # reduced-success-rate incident, the other may still punch through stats.nba.com. Each retry also gets a
+        # fresh proxy instance regardless, so flaky 500s get more shots before the endpoint is given up on.
+        tier = SCRAPER_TIER if (i % 2 == 0) else _alt_tier
+        proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", tier: "true"}
+        proxy_url = PROXY + "?" + urlencode(proxy_payload)
         try:
-            r = requests.get(proxy_url, headers=HEADERS, timeout=55)
+            r = requests.get(proxy_url, headers=HEADERS, timeout=TIMEOUT)
+            if r.status_code in (401, 403):
+                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
+        except SystemExit:
+            raise
         except Exception as e:
             last = e
-            print(f"  retry {i+1}/{tries} for {path}: {e}")
+            print(f"  retry {i+1}/{tries} [{tier}] for {path}: {e}")
             time.sleep(min(2 + i * 2, 12))
+    _EP_FAILS[path] = _EP_FAILS.get(path, 0) + 1
+    if _EP_FAILS[path] >= _EP_MAX_FAILS:
+        _EP_DOWN[path] = True
     raise last
 
 
@@ -152,17 +177,22 @@ def pbnorm(s):
     return s
 
 
-def get_url(full_url, tries=7, residential=True):
-    payload = {"api_key": SCRAPEOPS_KEY, "url": full_url}
+def get_url(full_url, tries=4, residential=True):
+    payload = {"api_key": SCRAPER_KEY, "url": full_url}
     if residential:
-        payload["residential"] = "true"
+        payload[SCRAPER_TIER] = "true"
+        payload["country_code"] = "us"
     proxy_url = PROXY + "?" + urlencode(payload)
     last = None
     for i in range(tries):
         try:
-            r = requests.get(proxy_url, timeout=55)
+            r = requests.get(proxy_url, timeout=TIMEOUT)
+            if r.status_code in (401, 403):
+                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
+        except SystemExit:
+            raise
         except Exception as e:
             last = e
             print(f"  retry {i+1}/{tries} for proxied url: {e}")
@@ -252,8 +282,8 @@ def num(v):
 
 
 def main():
-    if not SCRAPEOPS_KEY:
-        print("WARNING: SCRAPEOPS_API_KEY not set -- requests will likely fail (403).")
+    if not SCRAPER_KEY:
+        print("WARNING: SCRAPERAPI_KEY not set -- requests will likely fail (401).")
 
     errors = {}
     game_date = os.environ.get("NBA_DATE", et_date())
@@ -688,7 +718,7 @@ def main():
                 if _tid is not None:
                     _slate_team_ids.add(_tid)
         _RC_RECENT = int(os.environ.get("NBA_REBCH_GAMES", "10"))
-        _RC_CAP = int(os.environ.get("NBA_REBCH_CAP", "220"))
+        _RC_CAP = int(os.environ.get("NBA_REBCH_CAP", "80"))
         _rc_gids = []
         _rc_seen = set()
         for pid, p in players.items():
@@ -702,23 +732,34 @@ def main():
         _rc_gids = _rc_gids[:_RC_CAP]
         # gid -> { pid -> {rebCh,orebCh,drebCh} }
         _rc_by_game = {}
-        for gid in _rc_gids:
-            try:
-                _bx = get("/boxscoreplayertrackv2", {"GameID": gid})
-                _m = {}
-                for pr in rows(_bx, "PlayerStats"):
-                    _pid = pr.get("PLAYER_ID")
-                    if _pid is None:
-                        continue
-                    _m[_pid] = {
-                        "rebCh": num(pr.get("RBC")),
-                        "orebCh": num(pr.get("ORBC")),
-                        "drebCh": num(pr.get("DRBC")),
-                    }
-                if _m:
-                    _rc_by_game[gid] = _m
-            except Exception as _rce:
-                errors.setdefault("rebChGame", str(_rce))
+        def _fetch_rc(gid):
+            _bx = get("/boxscoreplayertrackv2", {"GameID": gid})
+            _m = {}
+            for pr in rows(_bx, "PlayerStats"):
+                _pid = pr.get("PLAYER_ID")
+                if _pid is None:
+                    continue
+                _m[_pid] = {
+                    "rebCh": num(pr.get("RBC")),
+                    "orebCh": num(pr.get("ORBC")),
+                    "drebCh": num(pr.get("DRBC")),
+                }
+            return gid, _m
+        # Parallelize the per-game boxscore pulls (independent calls) so the slate's rebound-chance
+        # fetch is bounded by pool latency, not sum of ~N sequential ScraperAPI round-trips.
+        try:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            with ThreadPoolExecutor(max_workers=max(1, SCRAPE_WORKERS)) as _ex:
+                _futs = [_ex.submit(_fetch_rc, gid) for gid in _rc_gids]
+                for _ft in as_completed(_futs):
+                    try:
+                        _gid, _m = _ft.result()
+                        if _m:
+                            _rc_by_game[_gid] = _m
+                    except Exception as _rce:
+                        errors.setdefault("rebChGame", str(_rce))
+        except Exception as _rce:
+            errors.setdefault("rebChPool", str(_rce))
         _rc_merged = 0
         for pid, p in players.items():
             for lg in (p.get("log") or []):
@@ -766,6 +807,20 @@ def main():
             t["oppOreb"] = num(r.get("OPP_OREB"))
             t["oppAst"] = num(r.get("OPP_AST"))
             t["oppFg3m"] = num(r.get("OPP_FG3M"))
+            # team-level NBA-fantasy points ALLOWED per game (same scoring as the app's fs prop:
+            # pts + 1.2*reb + 1.5*ast + 3*stl + 3*blk - tov). Prefer the native OPP_NBA_FANTASY_PTS
+            # column; if it's absent, compute it from the opponent components the Opponent measure
+            # already returns (OPP_STL/OPP_BLK/OPP_TOV are all present here). This is the TRUE
+            # opponent fantasy-allowed, used by the app's team-level "F MU" column.
+            try:
+                _fp = r.get("OPP_NBA_FANTASY_PTS")
+                if _fp not in (None, ""):
+                    t["oppFantasy"] = num(_fp)
+                else:
+                    _c = {k: (num(r.get("OPP_" + k)) or 0) for k in ("PTS", "REB", "AST", "STL", "BLK", "TOV")}
+                    t["oppFantasy"] = round(_c["PTS"] + 1.2 * _c["REB"] + 1.5 * _c["AST"] + 3 * _c["STL"] + 3 * _c["BLK"] - _c["TOV"], 1)
+            except Exception:
+                t["oppFantasy"] = None
             # opponent assist rate = share of allowed FGs that were assisted.
             # low = this defense forces self-creation (good spot for a self-creator).
             _oa, _of = r.get("OPP_AST"), r.get("OPP_FGM")
@@ -1073,14 +1128,30 @@ def main():
                 teams[tid].setdefault("synDef", {})[pt] = {
                     "pts": num(r.get("PTS")), "poss": num(r.get("POSS")), "ppp": num(r.get("PPP"))}
     _syn_n = 0
+    # CIRCUIT BREAKER: stats.nba.com's /synergyplaytypes intermittently 500s on EVERY attempt
+    # (even ultra_premium). The old path (tries=4 x ~70s-per-attempt x ~33 playtype calls)
+    # burned ~2.5h and capped the job before nba_stats.json was ever written. Fail fast
+    # (tries=1) and, after a couple of failures, skip the remaining synergy calls so an
+    # endpoint outage can't starve the rest of the build. Synergy is non-fatal here already;
+    # when it's down the play-type engine reads neutral but the zone/DvP/game-log core still
+    # ships fresh instead of the whole build timing out with stale data.
+    _syn_cb = {"fails": 0, "cap": 2}
+    def _syn_get(*gargs):
+        if _syn_cb["fails"] >= _syn_cb["cap"]:
+            raise RuntimeError("synergy circuit open (endpoint down); skipping")
+        try:
+            return get("/synergyplaytypes", syn_params(*gargs), tries=1)
+        except Exception:
+            _syn_cb["fails"] += 1
+            raise
     for _pt in SYN_TYPES:
         try:
-            _syn_n += ingest_syn_off(_pt, get("/synergyplaytypes", syn_params(_pt, "offensive", "P")))
+            _syn_n += ingest_syn_off(_pt, _syn_get(_pt, "offensive", "P"))
         except Exception as _e:
             errors["synOff_" + _pt] = str(_e)
     for _pt in SYN_TYPES:
         try:
-            ingest_syn_def(_pt, get("/synergyplaytypes", syn_params(_pt, "defensive", "T")))
+            ingest_syn_def(_pt, _syn_get(_pt, "defensive", "T"))
         except Exception as _e:
             errors["synDef_" + _pt] = str(_e)
     adv_debug["synOffRows"] = _syn_n
@@ -1103,7 +1174,7 @@ def main():
     if PREV_SEASON:
         for _pt in SYN_TYPES:
             try:
-                ingest_syn_prev(_pt, get("/synergyplaytypes", syn_params(_pt, "offensive", "P", PREV_SEASON)))
+                ingest_syn_prev(_pt, _syn_get(_pt, "offensive", "P", PREV_SEASON))
             except Exception as _e:
                 errors["synPrev_" + _pt] = str(_e)
         _prev_n = sum(len(x) for x in syn_prev.values())
@@ -1328,23 +1399,58 @@ def main():
         except Exception as _e:
             errors["oppShot_" + _pfx] = str(_e)
 
+    # NBA ARCHETYPE CLASSIFICATION — shares-only decision tree (see nba_archetype.py
+    # for the full design doc). Writes player["archetype"] (+ "archModifiers" when a
+    # Transition tag applies) onto every player. Anti-flip persistence state round-trips
+    # through this same JSON file's "archetypeState" key: the prior run's committed
+    # nba_stats.json is still on disk (pre-overwrite) when this script starts, since the
+    # GitHub Action checks out the repo before running the build.
+    _arch_state = {}
+    try:
+        from nba_archetype import classify_all
+        _prior_state = {}
+        if os.path.exists(OUT):
+            try:
+                _prior_state = (json.load(open(OUT)) or {}).get("archetypeState") or {}
+            except Exception:
+                _prior_state = {}
+        _arch_results, _arch_state = classify_all(players, _prior_state)
+        for _pid, _r in _arch_results.items():
+            if _pid in players:
+                players[_pid]["archetype"] = _r["archetype"]
+                if _r["modifiers"]:
+                    players[_pid]["archModifiers"] = _r["modifiers"]
+    except Exception as _e:
+        errors["archetype"] = str(_e)
+
     out = {
         "updated": datetime.datetime.utcnow().isoformat() + "Z",
         "season": SEASON, "gameDate": game_date,
         "counts": {"games": len(games), "players": len(players), "teams": len(teams), "injListed": len(inj_map), "injMatched": inj_matched, "posMatched": sum(1 for p in players.values() if p.get("pos")), "dvpTeams": sum(1 for t in teams.values() if t.get("dvp"))},
         "games": games, "teams": teams, "players": players,
+        "archetypeState": _arch_state,
     }
     if adv_debug:
         out["advDebug"] = adv_debug
     if errors:
         out["errors"] = errors
 
+    # [Josh] GUARD: if the run pulled almost no players, stats.nba.com / the scraper proxy blocked it.
+    # Do NOT overwrite the last-good feed with an empty one -- that takes the whole site down ("No NBA data").
+    # Leave OUT untouched and fail the job, so the Action goes red (and the next scheduled run / a manual
+    # re-run can fix it) while the site keeps serving the previous good feed. A normal slate has ~450-490
+    # players; 100 is a safe floor well above any real low-data day. Tune via the MIN_PLAYERS env var.
+    MIN_PLAYERS = int(os.environ.get("MIN_PLAYERS", "100"))
+    if len(players) < MIN_PLAYERS:
+        print("ABORT: only %d players fetched (need >= %d) -- keeping existing %s untouched. %s"
+              % (len(players), MIN_PLAYERS, OUT, ("ERRORS: " + json.dumps(errors)) if errors else ""))
+        raise SystemExit("insufficient player data (%d < %d) -- stats.nba.com likely blocked this run; existing feed kept"
+                         % (len(players), MIN_PLAYERS))
+
     with open(OUT, "w") as f:
         json.dump(out, f, separators=(",", ":"))
 
     print("WROTE", OUT, out["counts"], ("ERRORS: " + json.dumps(errors)) if errors else "")
-    if not players and not games:
-        raise SystemExit("no data fetched -- stats.nba.com likely blocked this runner")
 
 
 if __name__ == "__main__":
