@@ -23,14 +23,11 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-SCRAPER_KEY = os.environ.get("SCRAPERAPI_KEY") or os.environ.get("SCRAPEOPS_API_KEY", "")
-PROXY = "https://api.scraperapi.com/"
-TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "75"))  # ScraperAPI premium can take up to ~70s on stats.nba.com; 55s was timing out every call
+SCRAPER_KEY = os.environ.get("SCRAPEOPS_API_KEY") or os.environ.get("SCRAPERAPI_KEY", "")
+PROXY = "https://proxy.scrapeops.io/v1/"
+TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "70"))  # ScrapeOps residential can take up to ~60s on stats.nba.com; shorter and a hung instance is retried
 SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
-SCRAPER_TIER = os.environ.get("NBA_SCRAPER_TIER", "ultra_premium")  # ultra_premium = hardest anti-bot tier (stats.nba.com); set NBA_SCRAPER_TIER=premium to save credits
-if SCRAPER_TIER not in ("ultra_premium", "premium"):
-    SCRAPER_TIER = "ultra_premium"
-_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com / the ScraperAPI pool throw rolling 500 outages.
+_EP_DOWN = {}  # GENERAL CIRCUIT BREAKER: stats.nba.com / the ScrapeOps pool throw rolling 500 outages.
 _EP_FAILS = {}
 # [Josh] Only open an endpoint's circuit after it has FULLY exhausted its retries this many SEPARATE times,
 # so a transient burst of proxy 500s (e.g. a ScraperAPI reduced-success-rate incident) no longer permanently
@@ -58,26 +55,23 @@ def get(path, params, tries=8):
     if _EP_DOWN.get(path):
         raise RuntimeError("circuit open for " + path + " (failed " + str(_EP_MAX_FAILS) + "x this run); skipped")
     target = BASE + path + "?" + urlencode(params) + "&_=" + str(int(time.time() * 1000))
-    _alt_tier = "premium" if SCRAPER_TIER == "ultra_premium" else "ultra_premium"
     last = None
     for i in range(tries):
-        # [Josh] alternate the ScraperAPI tier across retries: if one pool (ultra_premium / premium) is in a
-        # reduced-success-rate incident, the other may still punch through stats.nba.com. Each retry also gets a
-        # fresh proxy instance regardless, so flaky 500s get more shots before the endpoint is given up on.
-        tier = SCRAPER_TIER if (i % 2 == 0) else _alt_tier
-        proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "country_code": "us", "keep_headers": "true", tier: "true"}
+        # ScrapeOps residential proxy: each retry gets a fresh residential IP, so flaky 500s / throttles
+        # get more shots before the endpoint is given up on. keep_headers passes our NBA stats headers through.
+        proxy_payload = {"api_key": SCRAPER_KEY, "url": target, "residential": "true", "keep_headers": "true"}
         proxy_url = PROXY + "?" + urlencode(proxy_payload)
         try:
             r = requests.get(proxy_url, headers=HEADERS, timeout=TIMEOUT)
             if r.status_code in (401, 403):
-                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
+                raise SystemExit(f"ScrapeOps rejected the request ({r.status_code}). Check the SCRAPEOPS_API_KEY secret and your ScrapeOps account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
         except SystemExit:
             raise
         except Exception as e:
             last = e
-            print(f"  retry {i+1}/{tries} [{tier}] for {path}: {e}")
+            print(f"  retry {i+1}/{tries} for {path}: {e}")
             time.sleep(min(2 + i * 2, 12))
     _EP_FAILS[path] = _EP_FAILS.get(path, 0) + 1
     if _EP_FAILS[path] >= _EP_MAX_FAILS:
@@ -180,15 +174,14 @@ def pbnorm(s):
 def get_url(full_url, tries=4, residential=True):
     payload = {"api_key": SCRAPER_KEY, "url": full_url}
     if residential:
-        payload[SCRAPER_TIER] = "true"
-        payload["country_code"] = "us"
+        payload["residential"] = "true"
     proxy_url = PROXY + "?" + urlencode(payload)
     last = None
     for i in range(tries):
         try:
             r = requests.get(proxy_url, timeout=TIMEOUT)
             if r.status_code in (401, 403):
-                raise SystemExit(f"ScraperAPI rejected the request ({r.status_code}). Check the SCRAPERAPI_KEY secret and your ScraperAPI account credits. Response: {r.text[:200]}")
+                raise SystemExit(f"ScrapeOps rejected the request ({r.status_code}). Check the SCRAPEOPS_API_KEY secret and your ScrapeOps account credits. Response: {r.text[:200]}")
             r.raise_for_status()
             return r.json()
         except SystemExit:
@@ -283,7 +276,7 @@ def num(v):
 
 def main():
     if not SCRAPER_KEY:
-        print("WARNING: SCRAPERAPI_KEY not set -- requests will likely fail (401).")
+        print("WARNING: SCRAPEOPS_API_KEY not set -- requests will likely fail (403).")
 
     errors = {}
     game_date = os.environ.get("NBA_DATE", et_date())
