@@ -23,7 +23,10 @@ STYPE  = os.environ.get("NBA_SEASON_TYPE") or "Regular Season"  # "Pre Season" t
 OUT    = os.environ.get("OUT", "nba_stats.json")
 BASE   = "https://stats.nba.com/stats"
 
-SCRAPER_KEY = os.environ.get("SCRAPEOPS_API_KEY") or os.environ.get("SCRAPERAPI_KEY", "")
+SCRAPER_KEY = (os.environ.get("SCRAPEOPS_API_KEY") or os.environ.get("SCRAPERAPI_KEY", "")).strip()
+# Diagnostic that never exposes the key (GitHub masks the value, but not its length):
+# a ScrapeOps key is NOT 32 chars -- if this prints length=32 the ScraperAPI key got pasted in by mistake.
+print("[key] using key of length=%d (0 = secret not reaching build; 32 = that's the ScraperAPI key, wrong one)" % len(SCRAPER_KEY))
 PROXY = "https://proxy.scrapeops.io/v1/"
 TIMEOUT = int(os.environ.get("SCRAPER_TIMEOUT", "70"))  # ScrapeOps residential can take up to ~60s on stats.nba.com; shorter and a hung instance is retried
 SCRAPE_WORKERS = int(os.environ.get("NBA_SCRAPE_WORKERS", "6"))
