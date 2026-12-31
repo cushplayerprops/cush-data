@@ -13,7 +13,7 @@ on:
         default: ""
   schedule:
     # odd minute, several times a day (GitHub cron drops :00 jobs under load)
-    - cron: "23 12,16 * * *"   # 2x/day (7:23am and 11:23am ET) - trimmed from 3x to conserve ScraperAPI credits
+    - cron: "23 9,16 * * *"   # 2x/day (7:23am and 11:23am ET) - trimmed from 3x to conserve ScraperAPI credits
 
 permissions:
   contents: write
