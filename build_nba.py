@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 SEASON = os.environ.get("NBA_SEASON") or "2026-27"
 def _prev_season(_s):
     try:
-        _y = int(str(_s)[:4]); return "%d-%02d" % (_y - 1, _y % 100)h
+        _y = int(str(_s)[:4]); return "%d-%02d" % (_y - 1, _y % 100)
     except Exception:
         return None
 PREV_SEASON = os.environ.get("NBA_PREV_SEASON") or _prev_season(SEASON)
@@ -411,12 +411,12 @@ def main():
             p["z_ra" + suffix] = g("Restricted Area")
             p["z_paint" + suffix] = g("In The Paint (Non-RA)")
             p["z_mid" + suffix] = g("Mid-Range")
-            p["z_corner3" + suffix] = round((lc or 0) + (rc or 0), 3)
+            p["z_corner3" + suffix] = round((lc or 0) + (rc or 0), 3); p["z_corner3_l" + suffix] = round(lc or 0, 3); p["z_corner3_r" + suffix] = round(rc or 0, 3)
             p["z_above3" + suffix] = g("Above the Break 3")
             p["z_ra_pct" + suffix] = _zpct(r, "Restricted Area")
             p["z_paint_pct" + suffix] = _zpct(r, "In The Paint (Non-RA)")
             p["z_mid_pct" + suffix] = _zpct(r, "Mid-Range")
-            p["z_corner3_pct" + suffix] = _zpct2(r, "Left Corner 3", "Right Corner 3")
+            p["z_corner3_pct" + suffix] = _zpct2(r, "Left Corner 3", "Right Corner 3"); p["z_corner3_l_pct" + suffix] = _zpct(r, "Left Corner 3"); p["z_corner3_r_pct" + suffix] = _zpct(r, "Right Corner 3")
             p["z_above3_pct" + suffix] = _zpct(r, "Above the Break 3")
 
     try:
@@ -870,13 +870,13 @@ def main():
             t["dz_ra" + suffix] = gg("Restricted Area")
             t["dz_paint" + suffix] = gg("In The Paint (Non-RA)")
             t["dz_mid" + suffix] = gg("Mid-Range")
-            t["dz_corner3" + suffix] = round((lc or 0) + (rc or 0), 3)
+            t["dz_corner3" + suffix] = round((lc or 0) + (rc or 0), 3); t["dz_corner3_l" + suffix] = round(lc or 0, 3); t["dz_corner3_r" + suffix] = round(rc or 0, 3)
             t["dz_above3" + suffix] = gg("Above the Break 3")
             # opponent FG% ALLOWED per zone (FGM/FGA from the Opponent measure) -> defense efficiency
             t["dz_ra_pct" + suffix] = _zpct(r, "Restricted Area")
             t["dz_paint_pct" + suffix] = _zpct(r, "In The Paint (Non-RA)")
             t["dz_mid_pct" + suffix] = _zpct(r, "Mid-Range")
-            t["dz_corner3_pct" + suffix] = _zpct2(r, "Left Corner 3", "Right Corner 3")
+            t["dz_corner3_pct" + suffix] = _zpct2(r, "Left Corner 3", "Right Corner 3"); t["dz_corner3_l_pct" + suffix] = _zpct(r, "Left Corner 3"); t["dz_corner3_r_pct" + suffix] = _zpct(r, "Right Corner 3")
             t["dz_above3_pct" + suffix] = _zpct(r, "Above the Break 3")
 
     try:
