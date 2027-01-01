@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 SEASON = os.environ.get("NBA_SEASON") or "2026-27"
 def _prev_season(_s):
     try:
-        _y = int(str(_s)[:4]); return "%d-%02d" % (_y - 1, _y % 100)
+        _y = int(str(_s)[:4]); return "%d-%02d" % (_y - 1, _y % 100)h
     except Exception:
         return None
 PREV_SEASON = os.environ.get("NBA_PREV_SEASON") or _prev_season(SEASON)
@@ -654,7 +654,7 @@ def main():
                 dvp_team_dates.setdefault(opp, set()).add(gdate)
         for pid, gl in tmp.items():
             gl.sort(key=lambda g: (g.get("d") or ""), reverse=True)
-            recent = gl[:12]
+            recent = gl[:25]
             if pid in players:
                 players[pid]["log"] = recent
             else:
