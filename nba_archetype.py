@@ -214,7 +214,7 @@ def classify_player(f):
     modifiers = []
 
     if f["games"] < CONFIG["MIN_GAMES"] or f["mpg"] < CONFIG["MIN_MPG"]:
-        return {"archetype": "Unknown/Low-Minute", "modifiers": [], "notes": ["Failed outer sample gate (not a rotation player yet)."]}
+        return {"archetype": "", "modifiers": [], "notes": ["Failed outer sample gate (not a rotation player yet)."]}
 
     # Per Josh: no sample-size gating below the rotation-player floor above.
     # Classify off whatever current-season data exists, however thin — the
